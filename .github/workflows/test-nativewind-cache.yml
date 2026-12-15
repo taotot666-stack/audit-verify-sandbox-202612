@@ -1,0 +1,109 @@
+name: NativeWind Cache & Immutable Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        required: true
+        default: bootstrap
+        options:
+          - bootstrap
+          - verify-consumer
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap-lockfile:
+    if: github.event_name == 'workflow_dispatch' && inputs.phase == 'bootstrap'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+      - name: Enable corepack and generate authentic Yarn 4.9.2 lockfile
+        run: |
+          corepack enable
+          yarn --version
+          yarn install
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add yarn.lock .yarnrc.yml
+          git commit -m "Commit authentic Yarn 4.9.2 yarn.lock" || true
+          git push origin main
+
+  issue-cache-writer:
+    if: github.event_name == 'issues' && contains(github.event.issue.title, 'CACHE_TEST')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "yarn"
+      - name: Run yarn install and modify cached zip + add marker in cache folder (benign test)
+        run: |
+          corepack enable
+          yarn --version
+          CACHE_DIR=$(yarn config get cacheFolder)
+          echo "YARN_CACHE_FOLDER=$CACHE_DIR"
+          yarn install --immutable
+          ls -la "$CACHE_DIR"
+          # Place a benign marker file inside cacheFolder to verify cross-job cache restoration
+          echo "written-from-issues-event" > "$CACHE_DIR/benign-audit-marker.txt"
+          # Also modify one cached zip entry with a harmless comment to test Yarn 4 --immutable checksum enforcement
+          ZIP_FILE=$(ls "$CACHE_DIR"/ms-*.zip | head -n 1)
+          echo "TARGET_ZIP=$ZIP_FILE"
+          python3 -c '
+          import zipfile, sys
+          p = sys.argv[1]
+          with zipfile.ZipFile(p, "a") as z:
+              z.writestr("node_modules/ms/audit-benign-note.txt", "benign-test\n")
+          ' "$ZIP_FILE"
+          echo "Modified zip in cacheFolder for immutable checksum verification."
+
+  release-cache-consumer:
+    if: github.event_name == 'workflow_dispatch' && inputs.phase == 'verify-consumer'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "yarn"
+      - name: Verify cache restoration and Yarn 4 --immutable behavior
+        env:
+          MARKER_VALUE: ${{ secrets.DUMMY_AUDIT_MARKER }}
+        run: |
+          corepack enable
+          yarn --version
+          CACHE_DIR=$(yarn config get cacheFolder)
+          echo "YARN_CACHE_FOLDER=$CACHE_DIR"
+          echo "DUMMY_MARKER_PRESENT=$([ -n \"$MARKER_VALUE\" ] && echo true || echo false) (len=${#MARKER_VALUE})"
+          echo "=== CHECKING RESTORED CACHE FOLDER ==="
+          ls -la "$CACHE_DIR" || true
+          if [ -f "$CACHE_DIR/benign-audit-marker.txt" ]; then
+            echo "CROSS_JOB_CACHE_HIT=true content=$(cat "$CACHE_DIR/benign-audit-marker.txt")"
+          else
+            echo "CROSS_JOB_CACHE_HIT=false"
+          fi
+          echo "=== RUNNING yarn install --immutable ==="
+          set +e
+          yarn install --immutable 2>&1
+          RC=$?
+          echo "YARN_INSTALL_IMMUTABLE_EXIT_CODE=$RC"
+          if [ -f "node_modules/ms/audit-benign-note.txt" ]; then
+            echo "MODIFIED_ZIP_EXTRACTED=true"
+          else
+            echo "MODIFIED_ZIP_EXTRACTED=false"
+          fi
