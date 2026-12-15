@@ -6,7 +6,7 @@ on:
       phase:
         type: choice
         required: true
-        default: bootstrap
+        default: verify-consumer
         options:
           - bootstrap
           - verify-consumer
@@ -14,28 +14,9 @@ on:
     types: [opened]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  bootstrap-lockfile:
-    if: github.event_name == 'workflow_dispatch' && inputs.phase == 'bootstrap'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: ".nvmrc"
-      - name: Enable corepack and generate authentic Yarn 4.9.2 lockfile
-        run: |
-          corepack enable
-          yarn --version
-          yarn install --no-immutable
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add yarn.lock .yarnrc.yml
-          git commit -m "Commit authentic Yarn 4.9.2 yarn.lock" || true
-          git push origin main
-
   issue-cache-writer:
     if: github.event_name == 'issues' && contains(github.event.issue.title, 'CACHE_TEST')
     runs-on: ubuntu-latest
@@ -45,21 +26,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Enable corepack (emulate vendored yarnPath 4.9.2)
+        run: corepack enable
       - uses: actions/setup-node@v4
         with:
           node-version-file: ".nvmrc"
           cache: "yarn"
       - name: Run yarn install and modify cached zip + add marker in cache folder (benign test)
         run: |
-          corepack enable
           yarn --version
           CACHE_DIR=$(yarn config get cacheFolder)
           echo "YARN_CACHE_FOLDER=$CACHE_DIR"
           yarn install --immutable
           ls -la "$CACHE_DIR"
-          # Place a benign marker file inside cacheFolder to verify cross-job cache restoration
           echo "written-from-issues-event" > "$CACHE_DIR/benign-audit-marker.txt"
-          # Also modify one cached zip entry with a harmless comment to test Yarn 4 --immutable checksum enforcement
           ZIP_FILE=$(ls "$CACHE_DIR"/ms-*.zip | head -n 1)
           echo "TARGET_ZIP=$ZIP_FILE"
           python3 -c '
@@ -77,6 +57,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Enable corepack (emulate vendored yarnPath 4.9.2)
+        run: corepack enable
       - uses: actions/setup-node@v4
         with:
           node-version-file: ".nvmrc"
@@ -85,7 +67,6 @@ jobs:
         env:
           MARKER_VALUE: ${{ secrets.DUMMY_AUDIT_MARKER }}
         run: |
-          corepack enable
           yarn --version
           CACHE_DIR=$(yarn config get cacheFolder)
           echo "YARN_CACHE_FOLDER=$CACHE_DIR"
