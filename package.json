@@ -1,0 +1,9 @@
+{
+  "name": "sandbox-yarn4-check",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "yarn@4.9.2",
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}
